@@ -1,0 +1,116 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/**
+ * DESIGN GOALS
+ * - Strong referential integrity (cascade deletes where safe)
+ * - Minimal read amplification (indexes on hot query paths)
+ * - Arrays for media/hashtags/interests (Postgres text[])
+ * - Unique constraints prevent duplicates (username/email, follows, likes)
+ * - Self-relation for nested comments
+ */
+
+model User {
+  id              String   @id @default(cuid())
+  username        String   @unique
+  email           String   @unique
+  passwordHash    String
+  bio             String?
+  profileImageUrl String?
+  interests       String[] // Postgres text[]; used for Explore priming
+  isVerified      Boolean  @default(false)
+  lastActive      DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  posts     Post[]
+  likes     Like[]
+  comments  Comment[]
+  followers Follow[]  @relation("followers") // users who follow THIS user
+  following Follow[]  @relation("following") // users THIS user follows
+}
+
+model Post {
+  id            String   @id @default(cuid())
+  content       String
+  mediaUrls     String[] // images/videos; store URLs (e.g., S3 keys)
+  hashtags      String[] // normalized tags for search/recs
+  likesCount    Int      @default(0)
+  commentsCount Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Author
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+
+  // Engagement
+  likes    Like[]
+  comments Comment[]
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
+
+model Follow {
+  id String @id @default(cuid())
+
+  // follower → the one who follows
+  follower   User   @relation("following", fields: [followerId], references: [id], onDelete: Cascade)
+  followerId String
+
+  // following → the one being followed
+  following   User   @relation("followers", fields: [followingId], references: [id], onDelete: Cascade)
+  followingId String
+
+  createdAt DateTime @default(now())
+
+  // Prevent duplicate follow rows
+  @@unique([followerId, followingId])
+  // For "who follows X?" queries (explore/social graph)
+  @@index([followingId])
+}
+
+model Like {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  postId    String
+  createdAt DateTime @default(now())
+
+  // Prevent duplicate likes
+  @@unique([userId, postId])
+  // For counting likes on a post quickly
+  @@index([postId])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  content   String
+  createdAt DateTime @default(now())
+
+  // Author & post
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+  post   Post   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  postId String
+
+  // Nested comments (self-relation)
+  parent   Comment?  @relation("CommentToComment", fields: [parentId], references: [id])
+  parentId String?
+  children Comment[] @relation("CommentToComment")
+
+  // For loading comment threads newest/oldest first
+  @@index([postId, createdAt])
+}
